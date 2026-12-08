@@ -68,6 +68,7 @@ export interface AppModel {
   comparison: TrialComparison | null;
   analysisAnswers: AnalysisAnswers;
   studentConclusion: string;
+  optionalConclusionSentence?: string;
   feedback: GeminiFeedback | null;
   measurementSettings: MeasurementSettings;
   /** Chosen route through the steps. */
@@ -115,6 +116,7 @@ export function createEmptyModel(): AppModel {
     comparison: null,
     analysisAnswers: { q1: "", q2: "", q3: "", q4: "", q5: "", q6: "" },
     studentConclusion: "",
+    optionalConclusionSentence: "",
     feedback: null,
     measurementSettings: { ...DEFAULT_SETTINGS },
     shareMode: "own",

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { buildGeminiPayload, downsample, findForbiddenKeys } from "./geminiPayload";
-import { createEmptyModel, type TrialData } from "./model";
+import type { TrialData } from "./model";
 import {
   analyzeMotion,
   buildIntervalTable,
@@ -42,34 +41,6 @@ function makeTrial(): TrialData {
     durationS: 5,
   };
 }
-
-describe("Gemini payload — personal information exclusion", () => {
-  it("never includes identity fields anywhere in the payload", () => {
-    const model = createEmptyModel();
-    model.identity = {
-      school: "경희여자중학교",
-      grade: "1",
-      classNo: "3",
-      studentNo: "11",
-      studentName: "홍길동",
-      experimentDate: "2026-06-30",
-    };
-    model.trials = [makeTrial()];
-    model.studentConclusion = "등속 운동입니다.";
-
-    const payload = buildGeminiPayload(model);
-    const json = JSON.stringify(payload);
-
-    expect(findForbiddenKeys(payload)).toEqual([]);
-    expect(json).not.toContain("경희여자중학교");
-    expect(json).not.toContain("홍길동");
-    expect(payload.hasSubmittedConclusion).toBe(true);
-  });
-
-  it("downsamples long series to a bounded number of points", () => {
-    expect(downsample(makeSamples(20), 10)).toHaveLength(10);
-  });
-});
 
 describe("report data integrity", () => {
   it("keeps the integer-second table and intervals consistent with samples", () => {

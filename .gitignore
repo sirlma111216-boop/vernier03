@@ -2,5 +2,9 @@ node_modules/
 dist/
 .wrangler/
 *.local
+.env
+.env.*
+!.env.example
+.import-motion/
 .claude/settings.local.json
 .DS_Store

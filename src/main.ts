@@ -8,8 +8,8 @@ import { setupIllustrationSVG, predictionGraphSVG } from "./ui/illustration";
 import { MotionCharts } from "./ui/charts";
 import { MeasurementController, type MeasurementPhase } from "./ui/measurement";
 import { buildReportHtml } from "./ui/report";
-import { requestFeedback } from "./ui/gemini";
-import { buildGeminiPayload } from "./geminiPayload";
+import { ITEMS, INSTRUMENT_ID, INSTRUMENT_VERSION, complete, type Answers, type Phase } from "./assessment/content";
+import { firebaseConfigured, saveAssessment } from "./firebase";
 import {
   createEmptyModel,
   type AppModel,
@@ -37,6 +37,9 @@ import {
 
 /** Pseudo-step shown only in shared mode, right after the prediction step. */
 const CODE_STEP = 7;
+const ENTRY_STEP = 8;
+const PRE_STEP = 9;
+const POST_STEP = 10;
 
 const STEP_TITLES: Record<number, string> = {
   0: "예상하기",
@@ -44,21 +47,21 @@ const STEP_TITLES: Record<number, string> = {
   2: "센서 연결",
   3: "운동 측정",
   4: "자료 분석과 해석",
-  5: "AI 평가와 피드백",
-  6: "결론과 보고서",
+  5: "내 결론",
+  6: "탐구 노트",
   [CODE_STEP]: "모둠 데이터 받기",
+  [ENTRY_STEP]: "입장",
+  [PRE_STEP]: "사전 검사",
+  [POST_STEP]: "사후 검사",
 };
 
-const OWN_SEQUENCE = [0, 1, 2, 3, 4, 5, 6];
+const OWN_SEQUENCE = [ENTRY_STEP, PRE_STEP, 0, 1, 2, 3, 4, 5, POST_STEP, 6];
 /**
  * Students who receive data still make their own prediction FIRST, then enter
  * the code, then analyse. Measurement steps are skipped entirely.
  */
-const SHARED_SEQUENCE = [0, CODE_STEP, 4, 5, 6];
 
-function sequence(): number[] {
-  return model.shareMode === "shared" ? SHARED_SEQUENCE : OWN_SEQUENCE;
-}
+function sequence(): number[] { return OWN_SEQUENCE; }
 
 // ---- app state ----
 const model: AppModel = createEmptyModel();
@@ -76,10 +79,14 @@ let measurement: MeasurementController | null = null;
 // owned by the measurement step, not the recording controller, so the sensor
 // never goes silent (and never idle-disconnects) between recordings.
 let measureStreamOff: (() => void) | null = null;
-let currentStep = 0;
+let currentStep = ENTRY_STEP;
 /** Furthest position reached WITHIN the current sequence (not a raw step id). */
 let maxSeqIndex = 0;
 let checklistDone = false;
+let studentCode = "";
+let classId = "";
+const assessmentAnswers: Record<Phase, Answers> = { pre: {}, post: {} };
+const submitted: Record<Phase, boolean> = { pre: false, post: false };
 
 const appHost = qs("#app")!;
 const stepperHost = qs("#stepper")!;
@@ -89,6 +96,9 @@ const stepperHost = qs("#stepper")!;
 // ============================================================
 function canEnter(step: number): boolean {
   const i = sequence().indexOf(step);
+  if (step !== ENTRY_STEP && !studentCode.trim()) return false;
+  if (step !== ENTRY_STEP && step !== PRE_STEP && !submitted.pre) return false;
+  if (step === 6 && !submitted.post) return false;
   return i >= 0 && i <= maxSeqIndex;
 }
 
@@ -116,15 +126,9 @@ function renderStepper(): void {
  * Switches route. Called when the student picks "measure myself" vs "receive a
  * code"; keeps the unlocked position consistent with the new sequence.
  */
-function setShareMode(mode: AppModel["shareMode"]): void {
-  if (model.shareMode === mode) return;
-  model.shareMode = mode;
-  maxSeqIndex = Math.max(0, sequence().indexOf(currentStep));
-  renderStepper();
-}
-
 function goTo(step: number): void {
   if (step === currentStep) return;
+  if (!canEnter(step)) return;
   // Clean up charts/measurement when leaving the measurement step. Only here do
   // we stop the sensor stream — while on step 3 it stays alive so the sensor is
   // never disconnected between recordings.
@@ -204,6 +208,9 @@ function navRow(opts: { nextLabel?: string; nextEnabled?: boolean; onNext?: () =
 function renderStep(): void {
   clear(appHost);
   switch (currentStep) {
+    case ENTRY_STEP: return renderEntry();
+    case PRE_STEP: return renderAssessment("pre");
+    case POST_STEP: return renderAssessment("post");
     case 0: return renderPredict();
     case 1: return renderPrepare();
     case 2: return renderConnect();
@@ -226,6 +233,64 @@ function provenanceBadge(): HTMLElement | null {
 }
 
 // ---- STEP 0: 예상하기 ----
+function renderEntry(): void {
+  const card = el("div", { class: "card" });
+  card.append(el("h2", { textContent: "탐구에 입장하기" }));
+  card.append(el("p", { class: "lead", textContent: "실명 대신 학생 코드를 사용하세요. 같은 브라우저에서는 검사 진행 상태를 이어갑니다." }));
+  const classroom = el("input", { value: classId, placeholder: "수업 코드" });
+  const student = el("input", { value: studentCode, placeholder: "익명 학생 코드" });
+  classroom.disabled = submitted.pre;
+  student.disabled = submitted.pre;
+  card.append(el("label", { class: "field", textContent: "수업 코드" }), classroom, el("label", { class: "field", textContent: "익명 학생 코드" }), student);
+  card.append(el("div", { class: "notice info", textContent: firebaseConfigured ? "Firebase 기록 연결 준비됨" : "Firebase 미설정: 이 기기 전용 연습입니다. 다른 기기와 공유되지 않습니다." }));
+  const btn = el("button", { class: "btn btn-primary", textContent: submitted.pre ? "탐구 이어가기" : "사전 검사 시작" });
+  btn.addEventListener("click", () => {
+    classId = classroom.value.trim(); studentCode = student.value.trim();
+    if (!classId || !studentCode) return;
+    localStorage.setItem("motion-entry-v1", JSON.stringify({ classId, studentCode }));
+    unlockNext(); goTo(submitted.pre ? 0 : PRE_STEP);
+  });
+  card.append(btn); appHost.append(card);
+}
+
+function renderAssessment(phase: Phase): void {
+  const answers = assessmentAnswers[phase];
+  let position = 0;
+  const card = el("div", { class: "card" });
+  card.append(el("h2", { textContent: `${phase === "pre" ? "사전" : "사후"} 검사 · 연구자 개발 초안 ${INSTRUMENT_VERSION}` }));
+  card.append(el("p", { class: "lead", textContent: "한 방향 직선 운동입니다. 이동 거리는 출발 후 실제 이동한 거리입니다. 모르면 ‘잘 모르겠어요’를 고르세요. 검사 중에는 정답과 점수를 보여 주지 않습니다." }));
+  const body = el("div"); const controls = el("div", { class: "btn-row" });
+  const back = el("button", { class: "btn btn-neutral", textContent: "이전 문항" });
+  const next = el("button", { class: "btn btn-primary", textContent: "다음 문항" });
+  const status = el("div", { class: "notice info" });
+  controls.append(back, next); card.append(body, status, controls); appHost.append(card);
+  function draw() {
+    const item = ITEMS[position]; body.replaceChildren();
+    body.append(el("h3", { textContent: `${position + 1}/10 · ${item.prompt}` }));
+    if (item.graph) body.append(el("div", { class: "subcard", html: `<svg viewBox="0 0 340 230" role="img" aria-label="시간 초, 이동 거리 cm. A는 0,20,40,60, B는 0,10,20,30. A 실선, B 점선"><path d="M40 15V190H315" fill="none" stroke="black"/><text x="260" y="215">시간 (초)</text><text x="2" y="14">이동 거리 (cm)</text><path d="M40 190L120 140L200 90L280 40" fill="none" stroke="#174d83" stroke-width="3"/><path d="M40 190L120 165L200 140L280 115" fill="none" stroke="#a04421" stroke-width="3" stroke-dasharray="7 5"/><text x="288" y="42">A</text><text x="288" y="118">B</text><text x="35" y="205">0</text><text x="115" y="205">1</text><text x="195" y="205">2</text><text x="275" y="205">3</text><text x="12" y="193">0</text><text x="7" y="143">20</text><text x="7" y="93">40</text><text x="7" y="43">60</text></svg>` }));
+    if (item.table) body.append(el("table", { class: "data-table", html: `<tr><th>시간(초)</th>${item.table.time.map(n => `<td>${n}</td>`).join("")}</tr><tr><th>이동 거리(cm)</th>${item.table.distance.map(n => `<td>${n}</td>`).join("")}</tr>` }));
+    body.append(radioChoices(`${phase}-${item.id}`, item.options.map((label, i) => ({ key: String(i + 1), label })), String(answers[item.id]?.choice ?? ""), v => { answers[item.id] = { ...answers[item.id], choice: Number(v) }; saveDraft(); draw(); }));
+    if (item.reasons) { body.append(el("h4", { textContent: "까닭을 고르세요" })); body.append(radioChoices(`${phase}-${item.id}-reason`, item.reasons.map((label, i) => ({ key: String(i + 1), label })), String(answers[item.id]?.reason ?? ""), v => { answers[item.id] = { ...answers[item.id], reason: Number(v) }; saveDraft(); draw(); })); }
+    back.disabled = position === 0; next.textContent = position === ITEMS.length - 1 ? "검사 제출" : "다음 문항";
+    status.textContent = `응답 ${ITEMS.filter(x => answers[x.id]?.choice && (!x.reasons || answers[x.id]?.reason)).length}/10 · 미응답은 제출할 수 없습니다.`;
+  }
+  back.onclick = () => { position--; draw(); };
+  next.onclick = async () => {
+    if (position < ITEMS.length - 1) { position++; draw(); return; }
+    if (!complete(answers)) { status.textContent = "아직 응답하지 않은 문항 또는 까닭이 있습니다. 이전 문항을 확인하세요."; return; }
+    next.disabled = true;
+    try {
+      await saveAssessment({ instrumentId: INSTRUMENT_ID, version: INSTRUMENT_VERSION, phase, classId, studentCode, answers: structuredClone(answers), submittedAt: new Date().toISOString(), answerExposed: false, revision: 0 });
+      submitted[phase] = true; saveDraft(); unlockNext(); goTo(stepAfter(currentStep));
+    } catch (error) { status.textContent = `제출하지 못했습니다: ${(error as Error).message}`; next.disabled = false; }
+  };
+  draw();
+}
+
+function saveDraft(): void {
+  try { localStorage.setItem("motion-assessment-v1", JSON.stringify({ assessmentAnswers, submitted })); } catch { /* storage unavailable */ }
+}
+
 function renderPredict(): void {
   const card = el("div", { class: "card" });
   card.append(
@@ -276,28 +341,10 @@ function renderPredict(): void {
     el("p", { class: "notice info", textContent: "정답은 실험을 마친 뒤에 스스로 확인하게 됩니다. 지금은 자유롭게 예상해 보세요." }),
   );
 
-  // Route choice — placed AFTER the prediction so receivers still commit to
-  // their own hypothesis before they ever see another group's data.
+  // Firebase group sharing is not enabled until server membership checks exist.
   card.append(el("h3", { textContent: "이 실험을 어떻게 진행할까요?" }));
   const nav = navRow({ onNext: unlockNext });
-  card.append(
-    radioChoices(
-      "share-mode",
-      [
-        { key: "own", label: "직접 센서로 측정하기" },
-        { key: "shared", label: "모둠원이 측정한 데이터를 공유 코드로 받기" },
-      ],
-      model.shareMode,
-      (v) => {
-        setShareMode(v === "shared" ? "shared" : "own");
-        // The next step differs per route, so relabel the button immediately.
-        const btn = nav.querySelector(".btn-primary") as HTMLButtonElement | null;
-        if (btn) btn.textContent = model.shareMode === "shared" ? "공유 코드 입력하러 가기 →" : "다음 →";
-      },
-    ),
-  );
-  const nextBtn = nav.querySelector(".btn-primary") as HTMLButtonElement | null;
-  if (nextBtn && model.shareMode === "shared") nextBtn.textContent = "공유 코드 입력하러 가기 →";
+  card.append(el("div", { class: "notice info", textContent: "현재는 직접 측정 또는 센서 없이 시연하는 기기 전용 탐구입니다. 모둠 공유는 Firebase 권한 설정 후 제공됩니다." }));
   card.append(nav);
   appHost.append(card);
 }
@@ -344,7 +391,7 @@ function renderReceiveCode(): void {
     }),
   );
 
-  const nav = navRow({ nextEnabled: model.trials.length > 0, onNext: unlockNext });
+  const nav = navRow({ nextEnabled: model.trials.length >= (model.measurementSettings.enableSecondTrial ? 2 : 1), onNext: unlockNext });
   card.append(nav);
   appHost.append(card);
 
@@ -898,9 +945,11 @@ function finalizeTrial(partial: Omit<TrialData, "index" | "label">, settings: Me
   // New data invalidates any previously issued code — offer a fresh upload.
   model.shareCode = null;
   refreshSharePanel();
-  unlockNext();
-  const nav = appHost.querySelector(".nav-row");
-  if (nav) enableNextButton(nav as HTMLElement);
+  if (model.trials.length >= (settings.enableSecondTrial ? 2 : 1)) {
+    unlockNext();
+    const nav = appHost.querySelector(".nav-row");
+    if (nav) enableNextButton(nav as HTMLElement);
+  }
 }
 
 function renderTrialResult(trial: TrialData, settings: MeasurementSettings): void {
@@ -920,10 +969,7 @@ function renderTrialResult(trial: TrialData, settings: MeasurementSettings): voi
   // tables with hide/reveal
   wrap.append(buildTablesUI(trial));
 
-  // analysis summary
-  const a = trial.analysis;
-  wrap.append(el("div", { class: "subcard", html:
-    `<b>자동 계산</b><br>기울기(=속력) <b>${fmt(a.distance.fit.slope)}</b> cm/s · R²=${fmt(a.distance.fit.r2, 3)} · 평균 속력 <b>${fmt(a.speed.meanCmps)}</b> cm/s · 속력 변동 ${fmt(a.speed.coefficientOfVariation * 100)}% · 속력 자료: ${trial.velocitySource === "sensor" ? "PASCO 센서 측정값" : "위치 자료로부터 계산한 값"}` }));
+  wrap.append(el("p", { class: "q-hint", textContent: `속력 자료 출처: ${trial.velocitySource === "sensor" ? "PASCO 센서 측정값" : "위치 자료로부터 계산한 값"}` }));
 
   // second trial offer
   if (model.trials.length === 1 && settings.enableSecondTrial) {
@@ -933,16 +979,9 @@ function renderTrialResult(trial: TrialData, settings: MeasurementSettings): voi
     row.append(
       profileBtn("더 느린 운동 측정", "slow"),
       profileBtn("더 빠른 운동 측정", "fast"),
-      el("button", { class: "btn btn-neutral", textContent: "한 번만 측정하고 계속하기", onclick: () => goTo(4) }),
     );
     offer.append(row);
     wrap.append(offer);
-  }
-
-  if (model.comparison) {
-    const c = model.comparison;
-    wrap.append(el("div", { class: "subcard", html:
-      `<b>두 측정 비교</b><br>측정값 기준 더 빠른 운동: <b>${c.fasterTrial}차 측정</b> (평균 속력 ${fmt(c.trial1MeanSpeedCmps)} vs ${fmt(c.trial2MeanSpeedCmps)} cm/s) · 더 가파른 거리 그래프: <b>${c.steeperTrial}차 측정</b>` }));
   }
 
   host.replaceChildren(wrap);
@@ -997,8 +1036,7 @@ function buildTablesUI(trial: TrialData): HTMLElement {
 
 // ---- STEP 4: 자료 분석과 해석 ----
 type AnalysisItem =
-  | { key: keyof AppModel["analysisAnswers"]; type: "choice"; q: string; options: string[] }
-  | { key: keyof AppModel["analysisAnswers"]; type: "essay"; q: string; hint?: string };
+  { key: keyof AppModel["analysisAnswers"]; type: "choice"; q: string; options: string[] };
 
 // A mix of quick single-choice observations (low writing load) and short essay
 // questions for the reasoning/error-analysis parts. Choice answers are stored as
@@ -1011,6 +1049,7 @@ const ANALYSIS_ITEMS: AnalysisItem[] = [
       "매 구간 거의 같은 거리를 이동했다",
       "시간이 지날수록 점점 더 많이 이동했다",
       "시간이 지날수록 점점 더 적게 이동했다",
+      "판단하기 어렵다",
     ],
   },
   {
@@ -1020,6 +1059,7 @@ const ANALYSIS_ITEMS: AnalysisItem[] = [
       "오른쪽 위로 곧게 뻗은 직선",
       "위로 점점 가팔라지는 곡선",
       "시간축과 나란한 수평선",
+      "다른 모양 또는 뚜렷하지 않음",
     ],
   },
   {
@@ -1034,17 +1074,8 @@ const ANALYSIS_ITEMS: AnalysisItem[] = [
       "0보다 큰 값에서 거의 수평인 선",
       "시간이 지날수록 높아지는 선",
       "시간이 지날수록 낮아지는 선",
+      "다른 모양 또는 뚜렷하지 않음",
     ],
-  },
-  {
-    key: "q5", type: "essay",
-    q: "위 답들을 종합하면, 이 자동차의 운동을 ‘등속 운동’이라고 할 수 있나요? 그래프의 모양과 측정값(기울기·평균 속력)을 근거로 설명해 보세요.",
-    hint: "예: 시간–이동 거리 그래프가 직선이고 기울기(속력)가 거의 일정하므로 …",
-  },
-  {
-    key: "q6", type: "essay",
-    q: "그래프가 완벽한 직선이나 수평선이 되지 않은 까닭을 한 가지 이상 써 보세요.",
-    hint: "센서 잡음, 바닥의 평탄도, 바퀴의 마찰, 출발·정지 구간, 초음파 경로의 장애물 등",
   },
 ];
 
@@ -1073,10 +1104,18 @@ function renderAnalyze(): void {
   const analyzeBadge = provenanceBadge();
   if (analyzeBadge) card.append(analyzeBadge);
 
-  // recap chips
   const t0 = model.trials[0];
-  card.append(el("div", { class: "subcard", html:
-    `<b>${t0.label} 요약</b> · 기울기(속력) ${fmt(t0.analysis.distance.fit.slope)} cm/s · R²=${fmt(t0.analysis.distance.fit.r2, 3)} · 평균 속력 ${fmt(t0.analysis.speed.meanCmps)} cm/s` }));
+  const interval = t0.intervalTable[0];
+  if (interval) {
+    const first = el("div", { class: "subcard" });
+    first.append(el("h3", { textContent: "첫 구간의 평균 속력을 직접 확인해 보세요" }));
+    first.append(el("p", { textContent: `${interval.label}의 이동 거리를 시간으로 나누면 몇 cm/s일까요?` }));
+    const guess = el("input", { type: "number", placeholder: "cm/s", step: "any", style: "max-width:160px" });
+    const reveal = el("button", { class: "btn btn-ghost", textContent: "계산표 확인" });
+    const result = el("div");
+    reveal.onclick = () => { if (guess.value.trim() === "") { result.textContent = "먼저 숫자를 입력해 보세요."; return; } result.replaceChildren(buildTablesUI(t0)); };
+    first.append(guess, reveal, result); card.append(first);
+  }
 
   // measured graphs replayed from step 3 (canvases filled after the card mounts)
   const shared = model.dataSource === "shared";
@@ -1099,19 +1138,12 @@ function renderAnalyze(): void {
           (v) => (model.analysisAnswers[item.key] = v),
         ),
       );
-    } else {
-      if (item.hint) card.append(el("p", { class: "q-hint", textContent: `힌트 · ${item.hint}` }));
-      const ta = el("textarea", { value: model.analysisAnswers[item.key] ?? "" });
-      ta.addEventListener("input", () => (model.analysisAnswers[item.key] = ta.value));
-      card.append(ta);
     }
   });
 
   if (model.trials.length === 2) {
-    card.append(el("label", { class: "field", textContent: "비교 질문. 더 빠른 운동에서는 두 그래프가 어떻게 달라졌나요? (실제 측정값을 근거로 쓰세요)" }));
-    const ta = el("textarea", { value: model.analysisAnswers.comparison ?? "" });
-    ta.addEventListener("input", () => (model.analysisAnswers.comparison = ta.value));
-    card.append(ta);
+    card.append(el("label", { class: "field", textContent: "두 측정값의 실제 속력을 비교하면?" }));
+    card.append(radioChoices("trial-comparison", ["2차가 더 빠름", "1차가 더 빠름", "뚜렷한 차이 없음", "판단 어려움"].map(x => ({ key: x, label: x })), model.analysisAnswers.comparison ?? "", v => model.analysisAnswers.comparison = v));
   }
 
   card.append(navRow({ onNext: unlockNext }));
@@ -1123,75 +1155,32 @@ function renderAnalyze(): void {
   model.trials.forEach((t, i) => analysisCharts!.setTrial(i, t.label, t.samples));
 }
 
-// ---- STEP 5: AI 평가와 피드백 ----
+// ---- STEP 5: 내 결론 ----
 function renderFeedback(): void {
   const card = el("div", { class: "card" });
-  card.append(
-    el("h2", { textContent: "AI와 함께 탐구 결과를 점검해요" }),
-    el("p", { class: "lead", textContent: "지금까지의 예상과 측정 자료, 분석 답변을 바탕으로 AI가 피드백을 제공합니다. 개인정보는 전송되지 않습니다." }),
-  );
-
-  if (model.trials.length === 0) {
-    card.append(el("div", { class: "notice warn", textContent: "먼저 운동을 측정하고 분석 질문에 답해 주세요." }), navRow());
-    appHost.append(card);
-    return;
-  }
-
-  const fbBadge = provenanceBadge();
-  if (fbBadge) card.append(fbBadge);
-
-  const runBtn = el("button", { class: "btn btn-primary", textContent: model.feedback ? "AI 피드백 다시 받기" : "AI 피드백 받기" });
-  runBtn.disabled = true;
-  runBtn.textContent = "AI 피드백 일시 중단";
-  card.append(el("div", { class: "notice warn", textContent: "학생용 AI 기능을 일시 중단했습니다. 측정·기록 기능은 계속 사용할 수 있습니다." }));
-  const out = el("div", { id: "aiOut" });
-  card.append(el("div", { class: "btn-row" }, [runBtn]), out);
-
-  if (model.feedback) renderFeedbackCard(out, model.feedback);
-
-  runBtn.addEventListener("click", async () => {
-    runBtn.disabled = true;
-    out.replaceChildren(el("div", { class: "ai-card" }, [el("span", { class: "spinner" }), document.createTextNode(" AI가 자료를 살펴보고 있어요…")]));
-    const payload = buildGeminiPayload(model);
-    const result = await requestFeedback(payload);
-    runBtn.disabled = false;
-    if (!result.ok || !result.feedback) {
-      out.replaceChildren(el("div", { class: "notice warn", textContent: (result.error ?? "AI 피드백을 받지 못했습니다.") + " 다시 시도해 주세요." }));
-      return;
-    }
-    model.feedback = result.feedback;
-    renderFeedbackCard(out, result.feedback);
-  });
-
-  card.append(navRow({ onNext: unlockNext }));
-  appHost.append(card);
+  card.append(el("h2", { textContent: "측정값을 바탕으로 내 결론을 고르세요" }));
+  card.append(el("p", { class: "lead", textContent: "예상과 실측 그래프를 비교하고 판단하세요. 실제 자료가 불충분해도 그대로 표시할 수 있습니다." }));
+  if (model.trials.length === 0) { card.append(el("p", { textContent: "측정 자료를 먼저 확인하세요." }), navRow()); appHost.append(card); return; }
+  card.append(el("label", { class: "field", textContent: "내 판단" }));
+  card.append(radioChoices("conclusion", [
+    { key: "거의 등속", label: "거의 등속 운동이다" },
+    { key: "등속으로 보기 어려움", label: "등속으로 보기 어렵다" },
+    { key: "자료 부족", label: "자료가 부족해 판단하기 어렵다" },
+  ], model.studentConclusion, v => { model.studentConclusion = v; update(); }));
+  card.append(el("label", { class: "field", textContent: "근거를 최대 두 개 고르세요" }));
+  const evidence = ["같은 시간의 이동 거리", "거리 그래프의 기울기", "속력 그래프의 높이", "불규칙한 표본"];
+  const choices = el("div", { class: "checklist" });
+  const selected = new Set((model.analysisAnswers.q5 || "").split(" / ").filter(Boolean));
+  evidence.forEach(label => { const row = el("label", { class: "check-item" }); const box = el("input", { type: "checkbox" }); box.checked = selected.has(label); box.onchange = () => { if (box.checked && selected.size >= 2) { box.checked = false; return; } box.checked ? selected.add(label) : selected.delete(label); model.analysisAnswers.q5 = [...selected].join(" / "); update(); }; row.append(box, el("span", { textContent: label })); choices.append(row); });
+  card.append(choices);
+  card.append(el("label", { class: "field", textContent: "오차 또는 재측정 이유" }));
+  card.append(radioChoices("error", ["작은 측정 흔들림", "출발·정지 구간", "방향이 바뀜", "다시 측정 필요", "뚜렷한 문제 없음"].map(x => ({ key: x, label: x })), model.analysisAnswers.q6, v => { model.analysisAnswers.q6 = v; update(); }));
+  card.append(el("label", { class: "field", textContent: "원하면 한 문장을 덧붙이세요 (선택)" }));
+  const note = el("input", { value: model.optionalConclusionSentence ?? "", maxLength: 80 }); note.oninput = () => model.optionalConclusionSentence = note.value; card.append(note);
+  const nav = navRow({ nextEnabled: false, onNext: unlockNext }); card.append(nav); appHost.append(card);
+  function update() { const next = nav.querySelector(".btn-primary") as HTMLButtonElement | null; if (next) next.disabled = !(model.studentConclusion && selected.size > 0 && model.analysisAnswers.q6); }
+  update();
 }
-
-function renderFeedbackCard(host: HTMLElement, fb: AppModel["feedback"]): void {
-  if (!fb) return;
-  const lvlClass = (l: string) => (l.includes("충분") ? "lvl-ok" : l.includes("부분") ? "lvl-mid" : "lvl-low");
-  const card = el("div", { class: "ai-card" });
-  card.append(el("div", { class: "ai-section", html: `<b>총평</b>${escapeHtml(fb.overallSummary)}` }));
-  if (fb.strengths.length) {
-    card.append(el("div", { class: "ai-section", html: `<b>잘한 점</b>${fb.strengths.map(escapeHtml).join("<br>")}` }));
-  }
-  const sec = (title: string, s: { level: string; feedback: string }) =>
-    el("div", { class: "ai-section", html: `<b>${title}<span class="ai-level ${lvlClass(s.level)}">${escapeHtml(s.level)}</span></b>${escapeHtml(s.feedback)}` });
-  card.append(
-    sec("개념 이해", fb.conceptUnderstanding),
-    sec("자료 활용", fb.dataEvidence),
-    sec("그래프 해석", fb.graphInterpretation),
-    sec("오차 분석", fb.errorAnalysis),
-  );
-  card.append(el("div", { class: "ai-section", html: `<b>고쳐 볼 질문</b>${escapeHtml(fb.revisionQuestion)}` }));
-  if (fb.modelConclusion && model.studentConclusion.trim()) {
-    card.append(el("div", { class: "ai-section", html: `<b>예시 결론(참고)</b>${escapeHtml(fb.modelConclusion)}` }));
-  } else {
-    card.append(el("div", { class: "notice info", textContent: "예시 결론은 6단계에서 스스로 결론을 먼저 작성한 뒤에 확인할 수 있습니다." }));
-  }
-  host.replaceChildren(card);
-}
-
 // ---- STEP 6: 결론과 보고서 ----
 function renderReport(): void {
   const card = el("div", { class: "card" });
@@ -1203,16 +1192,11 @@ function renderReport(): void {
   const reportBadge = provenanceBadge();
   if (reportBadge) card.append(reportBadge);
 
-  card.append(el("label", { class: "field", textContent: "결론. 등속 운동하는 물체의 이동 거리와 속력이 시간에 따라 어떻게 변하는지, 두 그래프를 이용하여 설명하세요." }));
-  const conc = el("textarea", { value: model.studentConclusion, style: "min-height:120px" });
-  conc.addEventListener("input", () => (model.studentConclusion = conc.value));
-  card.append(conc);
-
   card.append(el("div", { class: "subcard", html:
-    "<b>결론 작성 도우미</b><br>· 같은 시간 동안 이동한 거리<br>· 시간–이동 거리 그래프의 모양<br>· 그래프의 기울기가 뜻하는 것<br>· 시간–속력 그래프의 모양<br>· 실제 자료가 이상적인 그래프와 조금 다른 까닭" }));
+    "<b>핵심 개념</b><br>· 등속 운동: 같은 시간 동안 같은 거리<br>· 시간–이동 거리 그래프의 기울기: 속력<br>· 시간–속력 그래프의 높이: 속력<br>· 0 cm/s의 수평선은 정지, 양의 속력에서 수평선은 일정한 속력의 운동" }));
 
   // identity fields (local only)
-  card.append(el("h3", { textContent: "보고서 정보 (이 기기에만 저장되며 AI로 전송되지 않습니다)" }));
+  card.append(el("h3", { textContent: "보고서 정보 (이 기기에만 저장됩니다)" }));
   const idGrid = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px" });
   idField(idGrid, "학교", "school");
   idField(idGrid, "학년", "grade");
@@ -1522,5 +1506,13 @@ function downloadJson(filename: string, data: unknown): void {
 // ============================================================
 // boot
 // ============================================================
+try {
+  const entry = JSON.parse(localStorage.getItem("motion-entry-v1") ?? "null") as { classId?: string; studentCode?: string } | null;
+  classId = entry?.classId ?? ""; studentCode = entry?.studentCode ?? "";
+  const draft = JSON.parse(localStorage.getItem("motion-assessment-v1") ?? "null") as { assessmentAnswers?: Record<Phase, Answers>; submitted?: Record<Phase, boolean> } | null;
+  if (draft?.assessmentAnswers) { assessmentAnswers.pre = draft.assessmentAnswers.pre ?? {}; assessmentAnswers.post = draft.assessmentAnswers.post ?? {}; }
+  if (draft?.submitted) { submitted.pre = draft.submitted.pre === true; submitted.post = draft.submitted.post === true; }
+  if (studentCode) maxSeqIndex = submitted.pre ? 2 : 1;
+} catch { /* private browsing or invalid old draft */ }
 renderStepper();
 renderStep();

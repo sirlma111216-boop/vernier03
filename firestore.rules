@@ -1,0 +1,36 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isTeacher() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'sirlma111216@gmail.com';
+    }
+    match /{collection}/{document} {
+      allow read: if isTeacher() && collection in [
+        'motion_dataset_meta', 'motion_instruments', 'motion_classes',
+        'motion_students', 'motion_test_sessions', 'motion_responses',
+        'motion_student_results', 'motion_missingness'
+      ];
+    }
+    match /students/{studentUid}/assessments/{assessmentId} {
+      allow create: if request.auth != null
+        && request.auth.uid == studentUid
+        && assessmentId == 'motion-concept-' + request.resource.data.phase + '-v1.0'
+        && request.resource.data.instrumentId == 'motion-concept'
+        && request.resource.data.version == 'v1.0'
+        && request.resource.data.phase in ['pre', 'post']
+        && (request.resource.data.phase == 'pre' || (
+          exists(/databases/$(database)/documents/students/$(studentUid)/assessments/motion-concept-pre-v1.0)
+          && get(/databases/$(database)/documents/students/$(studentUid)/assessments/motion-concept-pre-v1.0).data.classId == request.resource.data.classId
+          && get(/databases/$(database)/documents/students/$(studentUid)/assessments/motion-concept-pre-v1.0).data.studentCode == request.resource.data.studentCode
+        ))
+        && request.resource.data.revision == 0
+        && request.resource.data.answerExposed == false;
+      allow get, list: if request.auth != null && request.auth.uid == studentUid;
+      allow update, delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

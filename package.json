@@ -14,7 +14,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "chart.js": "^4.4.3"
+    "chart.js": "^4.4.3",
+    "firebase": "^11.10.0"
   },
   "devDependencies": {
     "@types/web-bluetooth": "^0.0.21",

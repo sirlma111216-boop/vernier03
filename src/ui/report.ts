@@ -56,9 +56,8 @@ function trialAnalysisHtml(trial: TrialData): string {
   <ul class="rp-analysis">
     <li>측정 시간: <b>${fmt(a.distance.durationS, 2)}초</b>${trial.isDemo ? " <span class='demo'>· 시연 자료</span>" : ""}</li>
     <li>전체 이동 거리: <b>${fmt(a.distance.totalMovementCm)} cm</b></li>
-    <li>시간–이동 거리 그래프 기울기(=속력): <b>${fmt(a.distance.fit.slope)} cm/s</b> · R²=${fmt(a.distance.fit.r2, 3)}</li>
+    <li>시간–이동 거리 그래프 기울기(=속력): <b>${fmt(a.distance.fit.slope)} cm/s</b></li>
     <li>평균 속력: <b>${fmt(a.speed.meanCmps)} cm/s</b> (최소 ${fmt(a.speed.minCmps)} ~ 최대 ${fmt(a.speed.maxCmps)})</li>
-    <li>속력의 상대 변동(변동계수): <b>${fmt(a.speed.coefficientOfVariation * 100)}%</b></li>
     <li>속력 자료 출처: <b>${src}</b></li>
   </ul>`;
 }
@@ -67,7 +66,6 @@ export function buildReportHtml(model: AppModel, chartImages: { distance: string
   const id = model.identity;
   const p = model.predictions;
   const a = model.analysisAnswers;
-  const fb = model.feedback;
   const isDemo = model.trials.some((t) => t.isDemo);
 
   const trialsHtml = model.trials
@@ -92,18 +90,6 @@ export function buildReportHtml(model: AppModel, chartImages: { distance: string
           <li>측정값 기준 더 빠른 운동: <b>${model.comparison.fasterTrial}차 측정</b></li>
           <li>시간–이동 거리 그래프가 더 가파른 측정: <b>${model.comparison.steeperTrial}차 측정</b></li>
         </ul></section>`
-    : "";
-
-  const feedbackHtml = fb
-    ? `<section class="rp-section"><h2>AI 피드백</h2>
-        <p><b>총평:</b> ${esc(fb.overallSummary)}</p>
-        <p><b>잘한 점:</b> ${fb.strengths.map(esc).join(" / ") || "—"}</p>
-        <p><b>개념 이해(${esc(fb.conceptUnderstanding.level)}):</b> ${esc(fb.conceptUnderstanding.feedback)}</p>
-        <p><b>자료 활용(${esc(fb.dataEvidence.level)}):</b> ${esc(fb.dataEvidence.feedback)}</p>
-        <p><b>그래프 해석(${esc(fb.graphInterpretation.level)}):</b> ${esc(fb.graphInterpretation.feedback)}</p>
-        <p><b>오차 분석(${esc(fb.errorAnalysis.level)}):</b> ${esc(fb.errorAnalysis.feedback)}</p>
-        <p><b>고쳐 볼 질문:</b> ${esc(fb.revisionQuestion)}</p>
-       </section>`
     : "";
 
   return `
@@ -148,13 +134,12 @@ export function buildReportHtml(model: AppModel, chartImages: { distance: string
         ${a.comparison ? `<li>${esc(a.comparison)}</li>` : ""}
       </ol></section>
 
-    ${feedbackHtml}
-
     <section class="rp-section"><h2>8. 나의 결론</h2>
-      <p>${esc(model.studentConclusion) || "—"}</p></section>
+      <p>내 선택을 연결한 문장: ${esc(model.studentConclusion) || "—"}. 근거: ${esc(a.q5) || "—"}.</p>
+      ${model.optionalConclusionSentence ? `<p>내가 덧붙인 한 문장: ${esc(model.optionalConclusionSentence)}</p>` : ""}</section>
 
     <section class="rp-section"><h2>9. 오차 원인과 개선 방법</h2>
-      <p>${esc(a.q6) || "센서 잡음, 바닥의 평탄도, 바퀴의 마찰, 자동차 속력의 변화, 초음파 경로의 장애물 등이 오차의 원인이 될 수 있다."}</p></section>
+      <p>${esc(a.q6) || "—"}</p></section>
   </div>`;
 }
 

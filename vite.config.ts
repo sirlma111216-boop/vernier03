@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import { resolve } from "node:path";
 
 // Web Bluetooth requires a secure context (HTTPS or localhost).
 // The dev server on localhost counts as a secure context for testing.
@@ -14,6 +15,7 @@ export default defineConfig({
     outDir: "dist",
     target: "es2020",
     sourcemap: true,
+    rollupOptions: { input: { main: resolve(__dirname, "index.html"), teacher: resolve(__dirname, "teacher.html") } },
   },
   test: {
     globals: true,

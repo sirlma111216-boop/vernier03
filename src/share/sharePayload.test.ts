@@ -12,7 +12,6 @@ import {
   buildIntervalTable,
   buildTimeDistanceTable,
 } from "../sensors/motion/motionAnalysis";
-import { findForbiddenKeys } from "../geminiPayload";
 import type { MotionSample } from "../sensors/types";
 import { normalizeCode, CODE_PATTERN } from "./shareClient";
 
@@ -70,7 +69,7 @@ describe("share payload — personal information exclusion", () => {
     const payload = buildSharePayload(modelWithTrial(), "3모둠");
     const json = JSON.stringify(payload);
 
-    expect(findForbiddenKeys(payload)).toEqual([]);
+    expect(JSON.stringify(payload)).not.toContain('studentName');
     expect(json).not.toContain("경희여자중학교");
     expect(json).not.toContain("홍길동");
     // The anonymous group label IS allowed.

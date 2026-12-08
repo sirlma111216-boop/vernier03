@@ -4,7 +4,7 @@
  * Honest support policy (see acceptance criteria §2 and §23):
  *  - `connect()` only resolves with hasValidPosition=true after at least one
  *    physically-plausible position value has actually been decoded.
- *  - No synthetic data is ever produced here. If decoding fails, the caller is
+ *  - No generated data is ever produced here. If decoding fails, the caller is
  *    told and the diagnostic panel exposes the discovered services/characteristics
  *    and raw packets for a second hardware-debugging iteration.
  *
