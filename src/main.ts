@@ -40,6 +40,7 @@ const CODE_STEP = 7;
 const ENTRY_STEP = 8;
 const PRE_STEP = 9;
 const POST_STEP = 10;
+const POST_CHOICE_STEP = 11;
 
 const STEP_TITLES: Record<number, string> = {
   0: "예상하기",
@@ -53,15 +54,16 @@ const STEP_TITLES: Record<number, string> = {
   [ENTRY_STEP]: "입장",
   [PRE_STEP]: "사전 검사",
   [POST_STEP]: "사후 검사",
+  [POST_CHOICE_STEP]: "사후 검사 선택",
 };
 
-const OWN_SEQUENCE = [ENTRY_STEP, PRE_STEP, 0, 1, 2, 3, 4, 5, POST_STEP, 6];
+const OWN_SEQUENCE = [ENTRY_STEP, PRE_STEP, 0, 1, 2, 3, 4, 5, POST_CHOICE_STEP, POST_STEP, 6];
 /**
  * Students who receive data still make their own prediction FIRST, then enter
  * the code, then analyse. Measurement steps are skipped entirely.
  */
 
-function sequence(): number[] { return OWN_SEQUENCE; }
+function sequence(): number[] { return OWN_SEQUENCE.filter(step => !(step === PRE_STEP && skipPre) && !(step === POST_STEP && skipPost)); }
 
 // ---- app state ----
 const model: AppModel = createEmptyModel();
@@ -87,6 +89,8 @@ let studentCode = "";
 let classId = "";
 const assessmentAnswers: Record<Phase, Answers> = { pre: {}, post: {} };
 const submitted: Record<Phase, boolean> = { pre: false, post: false };
+let skipPre = false;
+let skipPost = false;
 
 const appHost = qs("#app")!;
 const stepperHost = qs("#stepper")!;
@@ -96,9 +100,6 @@ const stepperHost = qs("#stepper")!;
 // ============================================================
 function canEnter(step: number): boolean {
   const i = sequence().indexOf(step);
-  if (step !== ENTRY_STEP && !studentCode.trim()) return false;
-  if (step !== ENTRY_STEP && step !== PRE_STEP && !submitted.pre) return false;
-  if (step === 6 && !submitted.post) return false;
   return i >= 0 && i <= maxSeqIndex;
 }
 
@@ -211,6 +212,7 @@ function renderStep(): void {
     case ENTRY_STEP: return renderEntry();
     case PRE_STEP: return renderAssessment("pre");
     case POST_STEP: return renderAssessment("post");
+    case POST_CHOICE_STEP: return renderPostChoice();
     case 0: return renderPredict();
     case 1: return renderPrepare();
     case 2: return renderConnect();
@@ -236,21 +238,50 @@ function provenanceBadge(): HTMLElement | null {
 function renderEntry(): void {
   const card = el("div", { class: "card" });
   card.append(el("h2", { textContent: "탐구에 입장하기" }));
-  card.append(el("p", { class: "lead", textContent: "실명 대신 학생 코드를 사용하세요. 같은 브라우저에서는 검사 진행 상태를 이어갑니다." }));
+  card.append(el("p", { class: "lead", textContent: "사전 검사는 선택할 수 있어요. 검사에 참여하려면 수업 코드와 익명 학생 코드를 입력하세요." }));
   const classroom = el("input", { value: classId, placeholder: "수업 코드" });
   const student = el("input", { value: studentCode, placeholder: "익명 학생 코드" });
   classroom.disabled = submitted.pre;
   student.disabled = submitted.pre;
   card.append(el("label", { class: "field", textContent: "수업 코드" }), classroom, el("label", { class: "field", textContent: "익명 학생 코드" }), student);
   card.append(el("div", { class: "notice info", textContent: firebaseConfigured ? "Firebase 기록 연결 준비됨" : "Firebase 미설정: 이 기기 전용 연습입니다. 다른 기기와 공유되지 않습니다." }));
-  const btn = el("button", { class: "btn btn-primary", textContent: submitted.pre ? "탐구 이어가기" : "사전 검사 시작" });
-  btn.addEventListener("click", () => {
+  const message = el("p", { class: "notice warn" });
+  message.hidden = true;
+  const start = (withPre: boolean) => {
     classId = classroom.value.trim(); studentCode = student.value.trim();
-    if (!classId || !studentCode) return;
+    if (withPre && (!classId || !studentCode)) { message.textContent = "사전 검사에 참여하려면 수업 코드와 익명 학생 코드를 입력해 주세요."; message.hidden = false; return; }
+    if (classId && studentCode) localStorage.setItem("motion-entry-v1", JSON.stringify({ classId, studentCode }));
+    skipPre = !withPre;
+    saveDraft(); unlockNext();
+    if (withPre && submitted.pre) maxSeqIndex = Math.max(maxSeqIndex, sequence().indexOf(0));
+    goTo(withPre && !submitted.pre ? PRE_STEP : 0);
+  };
+  const buttons = el("div", { class: "btn-row" });
+  buttons.append(el("button", { class: "btn btn-primary", textContent: submitted.pre ? "검사 완료 · 실험하러 가기" : "사전 조사 하러 가기", onclick: () => start(true) }),
+    el("button", { class: "btn btn-neutral", textContent: "바로 실험하러 가기", onclick: () => start(false) }));
+  card.append(buttons, message); appHost.append(card);
+}
+
+function renderPostChoice(): void {
+  const card = el("div", { class: "card" });
+  card.append(el("h2", { textContent: "실험을 마쳤어요!" }), el("p", { class: "lead", textContent: "사후 조사에 참여하거나 바로 탐구 노트를 만들 수 있어요." }));
+  const classroom = el("input", { value: classId, placeholder: "수업 코드" });
+  const student = el("input", { value: studentCode, placeholder: "익명 학생 코드" });
+  const message = el("p", { class: "notice warn" }); message.hidden = true;
+  const buttons = el("div", { class: "btn-row" });
+  buttons.append(el("button", { class: "btn btn-primary", textContent: submitted.post ? "사후 조사 완료 · 탐구 노트 보기" : "사후 조사 하러 가기", onclick: () => {
+    classId = classroom.value.trim(); studentCode = student.value.trim();
+    if (!classId || !studentCode) { message.textContent = "사후 조사에 참여하려면 수업 코드와 익명 학생 코드를 입력해 주세요."; message.hidden = false; return; }
     localStorage.setItem("motion-entry-v1", JSON.stringify({ classId, studentCode }));
-    unlockNext(); goTo(submitted.pre ? 0 : PRE_STEP);
-  });
-  card.append(btn); appHost.append(card);
+    skipPost = false; saveDraft(); unlockNext();
+    if (submitted.post) maxSeqIndex = Math.max(maxSeqIndex, sequence().indexOf(6));
+    goTo(submitted.post ? 6 : POST_STEP);
+  } }), el("button", { class: "btn btn-neutral", textContent: "바로 탐구 노트로 가기", onclick: () => { skipPost = true; saveDraft(); unlockNext(); goTo(6); } }));
+  card.append(el("p", { textContent: "조사에 참여하려면 아래 코드를 입력하세요. 바로 탐구 노트로 갈 때는 필요하지 않아요." }),
+    el("label", { class: "field", textContent: "수업 코드" }), classroom,
+    el("label", { class: "field", textContent: "익명 학생 코드" }), student,
+    buttons, message);
+  appHost.append(card);
 }
 
 function renderAssessment(phase: Phase): void {
@@ -288,7 +319,7 @@ function renderAssessment(phase: Phase): void {
 }
 
 function saveDraft(): void {
-  try { localStorage.setItem("motion-assessment-v1", JSON.stringify({ assessmentAnswers, submitted })); } catch { /* storage unavailable */ }
+  try { localStorage.setItem("motion-assessment-v1", JSON.stringify({ assessmentAnswers, submitted, skipPre, skipPost })); } catch { /* storage unavailable */ }
 }
 
 function renderPredict(): void {
@@ -1509,10 +1540,12 @@ function downloadJson(filename: string, data: unknown): void {
 try {
   const entry = JSON.parse(localStorage.getItem("motion-entry-v1") ?? "null") as { classId?: string; studentCode?: string } | null;
   classId = entry?.classId ?? ""; studentCode = entry?.studentCode ?? "";
-  const draft = JSON.parse(localStorage.getItem("motion-assessment-v1") ?? "null") as { assessmentAnswers?: Record<Phase, Answers>; submitted?: Record<Phase, boolean> } | null;
+  const draft = JSON.parse(localStorage.getItem("motion-assessment-v1") ?? "null") as { assessmentAnswers?: Record<Phase, Answers>; submitted?: Record<Phase, boolean>; skipPre?: boolean; skipPost?: boolean } | null;
   if (draft?.assessmentAnswers) { assessmentAnswers.pre = draft.assessmentAnswers.pre ?? {}; assessmentAnswers.post = draft.assessmentAnswers.post ?? {}; }
   if (draft?.submitted) { submitted.pre = draft.submitted.pre === true; submitted.post = draft.submitted.post === true; }
-  if (studentCode) maxSeqIndex = submitted.pre ? 2 : 1;
+  skipPre = draft?.skipPre === true;
+  skipPost = draft?.skipPost === true;
+  if (studentCode || skipPre) maxSeqIndex = submitted.pre && !skipPre ? 2 : 1;
 } catch { /* private browsing or invalid old draft */ }
 renderStepper();
 renderStep();
