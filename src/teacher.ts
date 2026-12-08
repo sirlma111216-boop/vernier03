@@ -62,6 +62,7 @@ function pct(value: number | null) { return value === null ? "—" : `${Math.rou
 function filteredResults() { return results.filter(r => (currentClass === "all" || r.class_code === currentClass) && (currentGroup === "all" || r.group_code === currentGroup)); }
 
 function renderOverview() {
+  rawCursor = null;
   clear(host); host.append(header());
   const subtitle = el("p", { class: "teacher-subtitle", textContent: meta.title ?? "5개 반 검사 결과" });
   host.append(subtitle);
