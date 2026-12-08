@@ -1,5 +1,9 @@
-import "./judge.css";
+import judgeStyles from "./judge.css?inline";
 import { ITEMS } from "./assessment/content";
+
+const style = document.createElement("style");
+style.textContent = judgeStyles;
+document.head.append(style);
 
 const host = document.querySelector<HTMLElement>("#judge-app")!;
 const stages = ["입장", "사전 검사", "예상", "준비", "센서 연결", "운동 측정", "그래프 분석", "탐구 결론", "사후 검사", "탐구 노트", "5개 반 통계"];
