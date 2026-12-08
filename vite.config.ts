@@ -15,7 +15,7 @@ export default defineConfig({
     outDir: "dist",
     target: "es2020",
     sourcemap: true,
-    rollupOptions: { input: { main: resolve(__dirname, "index.html"), teacher: resolve(__dirname, "teacher.html") } },
+    rollupOptions: { input: { main: resolve(__dirname, "index.html"), teacher: resolve(__dirname, "teacher.html"), judge: resolve(__dirname, "judge.html") } },
   },
   test: {
     globals: true,
